@@ -26,6 +26,9 @@ import {
   VscOpenPreview,
   VscRefresh,
   VscGlobe,
+  VscZoomIn,
+  VscZoomOut,
+  VscLinkExternal,
 } from "react-icons/vsc"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
@@ -46,10 +49,19 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { useTheme } from "next-themes"
+import CodeMirror, { EditorView } from "@uiw/react-codemirror"
+import { oneDark } from "@codemirror/theme-one-dark"
+import { json } from "@codemirror/lang-json"
+import { javascript } from "@codemirror/lang-javascript"
+import { markdown } from "@codemirror/lang-markdown"
+import { python } from "@codemirror/lang-python"
+import { rust } from "@codemirror/lang-rust"
+import { html } from "@codemirror/lang-html"
+import { css } from "@codemirror/lang-css"
+import { sql } from "@codemirror/lang-sql"
 import Markdown from "react-markdown"
 import remarkGfm from "remark-gfm"
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter"
-import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism"
 import { invoke, streamUrl } from "@/lib/ipc"
 import { frontendLog } from "@/lib/clientLogs"
 import {
@@ -57,10 +69,13 @@ import {
   deleteRemoteWorkspaceEntry,
   fetchRemoteWorkspaceCapabilities,
   fetchRemoteWorkspaceFile,
+  fetchRemoteWorkspaceBlob,
+  getWorkspaceFileMimeType,
   type RemoteWorkspaceCapabilities,
   fetchRemoteWorkspaceTree,
   moveRemoteWorkspaceEntry,
   remoteWorkspaceDownloadUrl,
+  remoteWorkspaceRawUrl,
   saveRemoteWorkspaceFile,
 } from "./workspace-api"
 import { GLASS_POPOVER } from "@/constants/glassPopover"
@@ -200,6 +215,8 @@ type WorkspaceFileIconKind =
   | "json"
   | "code"
   | "image"
+  | "video"
+  | "audio"
   | "archive"
   | "pdf"
   | "binary"
@@ -219,6 +236,8 @@ export function getWorkspaceFileIconKind(name: string): WorkspaceFileIconKind {
   if (["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts", "html", "css", "scss", "sass", "less", "vue", "svelte", "rs", "go", "py", "rb", "php", "java", "kt", "swift", "c", "cpp", "h", "hpp"].includes(ext)) return "code"
   if (["sh", "bash", "zsh", "fish", "ps1", "bat", "cmd"].includes(ext)) return "shell"
   if (["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif", "heic"].includes(ext)) return "image"
+  if (["mp4", "webm", "mov", "mkv", "avi", "m4v", "ogv"].includes(ext)) return "video"
+  if (["mp3", "wav", "ogg", "m4a", "aac", "flac", "wma"].includes(ext)) return "audio"
   if (["zip", "gz", "tgz", "rar", "7z", "tar", "bz2", "xz"].includes(ext)) return "archive"
   if (ext === "pdf") return "pdf"
   if (["bin", "exe", "dll", "dmg", "app", "so", "dylib", "wasm"].includes(ext)) return "binary"
@@ -233,6 +252,8 @@ function FileIcon({ name }: { name: string }) {
   if (kind === "code") return <VscCode className="size-4 shrink-0 text-[#519aba]" />
   if (kind === "shell") return <VscFileCode className="size-4 shrink-0 text-[#8dc149]" />
   if (kind === "image") return <VscFileMedia className="size-4 shrink-0 text-[#a074c4]" />
+  if (kind === "video") return <VscFileMedia className="size-4 shrink-0 text-[#e5c07b]" />
+  if (kind === "audio") return <VscFileMedia className="size-4 shrink-0 text-[#98c379]" />
   if (kind === "archive") return <VscFileZip className="size-4 shrink-0 text-[#f55385]" />
   if (kind === "pdf") return <VscFilePdf className="size-4 shrink-0 text-[#cc3e44]" />
   if (kind === "binary") return <VscFileBinary className="size-4 shrink-0 text-[#a074c4]" />
@@ -339,7 +360,140 @@ function TreeNode({
   )
 }
 
-/* ── Code editor with line numbers ── */
+/* ── Code editor with CodeMirror ── */
+
+const customDarkTheme = EditorView.theme(
+  {
+    "&": {
+      backgroundColor: "#121212 !important",
+      color: "#d4d4d4",
+      height: "100%",
+      fontSize: "12px",
+    },
+    ".cm-content": {
+      padding: "12px 0",
+      caretColor: "#aeafad",
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+    },
+    ".cm-gutters": {
+      backgroundColor: "#121212 !important",
+      color: "rgba(138, 138, 138, 0.7)",
+      borderRight: "1px solid #262626",
+      paddingRight: "6px",
+      userSelect: "none",
+    },
+    ".cm-gutterElement": {
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+      fontSize: "11px",
+    },
+    ".cm-activeLineGutter": {
+      backgroundColor: "rgba(255, 255, 255, 0.05)",
+      color: "#ffffff",
+    },
+    ".cm-activeLine": {
+      backgroundColor: "rgba(255, 255, 255, 0.03)",
+    },
+    ".cm-selectionMatch": {
+      backgroundColor: "rgba(255, 255, 255, 0.1)",
+    },
+    "&.cm-focused .cm-cursor": {
+      borderLeftColor: "#aeafad",
+    },
+    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": {
+      backgroundColor: "rgba(59, 130, 246, 0.35) !important",
+    },
+    ".cm-scroller": {
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+      lineHeight: "1.6",
+    },
+  },
+  { dark: true },
+)
+
+const customLightTheme = EditorView.theme(
+  {
+    "&": {
+      backgroundColor: "#ffffff !important",
+      color: "#1e1e1e",
+      height: "100%",
+      fontSize: "12px",
+    },
+    ".cm-content": {
+      padding: "12px 0",
+      caretColor: "#333333",
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+    },
+    ".cm-gutters": {
+      backgroundColor: "#f9fafb !important",
+      color: "rgba(100, 100, 100, 0.7)",
+      borderRight: "1px solid #e5e7eb",
+      paddingRight: "6px",
+      userSelect: "none",
+    },
+    ".cm-gutterElement": {
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+      fontSize: "11px",
+    },
+    ".cm-activeLineGutter": {
+      backgroundColor: "rgba(0, 0, 0, 0.05)",
+      color: "#000000",
+    },
+    ".cm-activeLine": {
+      backgroundColor: "rgba(0, 0, 0, 0.02)",
+    },
+    ".cm-selectionMatch": {
+      backgroundColor: "rgba(0, 0, 0, 0.08)",
+    },
+    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": {
+      backgroundColor: "rgba(59, 130, 246, 0.25) !important",
+    },
+    ".cm-scroller": {
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+      lineHeight: "1.6",
+    },
+  },
+  { dark: false },
+)
+
+function getCodeMirrorExtension(ext: string) {
+  switch (ext.toLowerCase()) {
+    case "json":
+    case "jsonc":
+    case "lock":
+      return [json()]
+    case "js":
+    case "jsx":
+    case "mjs":
+    case "cjs":
+      return [javascript({ jsx: true })]
+    case "ts":
+    case "tsx":
+    case "mts":
+    case "cts":
+      return [javascript({ jsx: true, typescript: true })]
+    case "md":
+    case "mdx":
+      return [markdown()]
+    case "py":
+      return [python()]
+    case "rs":
+      return [rust()]
+    case "html":
+    case "htm":
+    case "svg":
+    case "xml":
+      return [html()]
+    case "css":
+    case "scss":
+    case "sass":
+    case "less":
+      return [css()]
+    case "sql":
+      return [sql()]
+    default:
+      return []
+  }
+}
 
 function CodeEditor({
   content,
@@ -352,161 +506,311 @@ function CodeEditor({
   ext: string
   readOnly?: boolean
 }) {
-  const extToLang: Record<string, string> = {
-    json: "json",
-    md: "markdown",
-    ts: "typescript",
-    tsx: "tsx",
-    js: "javascript",
-    jsx: "jsx",
-    py: "python",
-    rs: "rust",
-    go: "go",
-    html: "html",
-    htm: "html",
-    css: "css",
-    scss: "scss",
-    sass: "sass",
-    less: "less",
-    xml: "xml",
-    svg: "xml",
-    yaml: "yaml",
-    yml: "yaml",
-    toml: "toml",
-    sql: "sql",
-    sh: "bash",
-    bash: "bash",
-    zsh: "bash",
-    ps1: "powershell",
-    bat: "batch",
-    cmd: "batch",
-    rb: "ruby",
-    java: "java",
-    kt: "kotlin",
-    kts: "kotlin",
-    swift: "swift",
-    c: "c",
-    h: "c",
-    cpp: "cpp",
-    cxx: "cpp",
-    hpp: "cpp",
-    cs: "csharp",
-    php: "php",
-    lua: "lua",
-    r: "r",
-    dart: "dart",
-    graphql: "graphql",
-    gql: "graphql",
-    dockerfile: "docker",
-    makefile: "makefile",
-    ini: "ini",
-    env: "bash",
-    conf: "ini",
-    cfg: "ini",
-    txt: "text",
-  }
-  const language = extToLang[ext] ?? "text"
+  const { resolvedTheme } = useTheme()
+  const isDark = resolvedTheme !== "light"
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const highlightRef = useRef<HTMLDivElement>(null)
-  const lineNumRef = useRef<HTMLDivElement>(null)
-  const lineCount = content.split("\n").length
-
-  const syncScroll = useCallback(() => {
-    if (!textareaRef.current) return
-    const { scrollTop, scrollLeft } = textareaRef.current
-    if (highlightRef.current) {
-      highlightRef.current.scrollTop = scrollTop
-      highlightRef.current.scrollLeft = scrollLeft
-    }
-    if (lineNumRef.current) {
-      lineNumRef.current.scrollTop = scrollTop
-    }
-  }, [])
-
-  const monoFont =
-    'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace'
-  const codePad = "12px"
-  const gutterWidth = "48px"
+  const extensions = useMemo(() => {
+    const langExt = getCodeMirrorExtension(ext)
+    return [
+      ...langExt,
+      isDark ? oneDark : [],
+      isDark ? customDarkTheme : customLightTheme,
+    ].flat()
+  }, [ext, isDark])
 
   return (
-    <div className="relative h-full overflow-hidden bg-background dark:bg-[#121212]">
-      {/* Line number gutter */}
-      <div
-        ref={lineNumRef}
-        className="absolute bottom-0 left-0 top-0 z-20 select-none overflow-hidden border-r border-border bg-background dark:border-[#333333] dark:bg-[#121212]"
-        style={{ width: gutterWidth }}
-      >
-        <div style={{ paddingTop: codePad, paddingBottom: codePad }}>
-          {Array.from({ length: lineCount }, (_, i) => (
-            <div
-              key={i}
-              style={{
-                fontFamily: monoFont,
-                fontSize: "11px",
-                lineHeight: "20px",
-                paddingRight: "12px",
-                textAlign: "right",
-                color: "rgba(138, 138, 138, 1)",
-              }}
-            >
-              {i + 1}
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Syntax-highlighted layer (visible, not interactive) */}
-      <div
-        ref={highlightRef}
-        className="pointer-events-none absolute inset-0 overflow-hidden"
-        style={{ paddingLeft: gutterWidth }}
-      >
-        <div className="min-w-max">
-          <SyntaxHighlighter
-            language={language}
-            style={vscDarkPlus}
-            showLineNumbers={false}
-            wrapLines={false}
-            wrapLongLines={false}
-            customStyle={{
-              margin: 0,
-              background: "transparent",
-              fontSize: "11px",
-              lineHeight: "20px",
-              padding: `${codePad} ${codePad} ${codePad} ${codePad}`,
-              overflow: "visible",
-            }}
-            codeTagProps={{
-              style: { fontFamily: monoFont },
-            }}
-          >
-            {content}
-          </SyntaxHighlighter>
-        </div>
-      </div>
-
-      {/* Transparent textarea (editable, on top) */}
-      <textarea
-        ref={textareaRef}
+    <div className="relative h-full w-full overflow-hidden bg-background dark:bg-[#121212]">
+      <CodeMirror
         value={content}
-        onChange={(e) => onChange(e.target.value)}
-        onScroll={syncScroll}
-        spellCheck={false}
+        height="100%"
+        className="h-full"
+        theme={isDark ? "dark" : "light"}
+        extensions={extensions}
+        onChange={onChange}
         readOnly={readOnly}
-        className="absolute inset-0 z-10 size-full resize-none border-none bg-transparent text-transparent caret-[#aeafad] outline-none"
-        style={{
-          fontFamily: monoFont,
-          fontSize: "11px",
-          lineHeight: "20px",
-          tabSize: 2,
-          padding: codePad,
-          paddingLeft: `calc(${gutterWidth} + ${codePad})`,
-          whiteSpace: "pre",
-          overflowWrap: "normal",
-          wordBreak: "keep-all",
+        editable={!readOnly}
+        basicSetup={{
+          lineNumbers: true,
+          highlightActiveLineGutter: true,
+          highlightSpecialChars: true,
+          history: true,
+          foldGutter: true,
+          drawSelection: true,
+          dropCursor: true,
+          allowMultipleSelections: true,
+          indentOnInput: true,
+          syntaxHighlighting: true,
+          bracketMatching: true,
+          closeBrackets: true,
+          autocompletion: true,
+          rectangularSelection: true,
+          crosshairCursor: true,
+          highlightActiveLine: true,
+          highlightSelectionMatches: true,
+          closeBracketsKeymap: true,
+          defaultKeymap: true,
+          searchKeymap: true,
+          historyKeymap: true,
+          foldKeymap: true,
+          completionKeymap: true,
+          lintKeymap: true,
         }}
       />
+    </div>
+  )
+}
+
+/* ── Media Viewers (Image, Video, Audio, PDF, Binary) ── */
+
+const checkerboardStyle = {
+  backgroundImage: `
+    linear-gradient(45deg, rgba(128,128,128,0.12) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(128,128,128,0.12) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(128,128,128,0.12) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(128,128,128,0.12) 75%)
+  `,
+  backgroundSize: "20px 20px",
+  backgroundPosition: "0 0, 0 10px, 10px -10px, -10px 0px",
+}
+
+function ImageViewer({
+  src,
+  downloadUrl,
+  fileName,
+  ext,
+}: {
+  src: string
+  downloadUrl?: string
+  fileName: string
+  ext: string
+}) {
+  const [zoom, setZoom] = useState(1)
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null)
+  const [loadError, setLoadError] = useState(false)
+
+  useEffect(() => {
+    setLoadError(false)
+    setNaturalSize(null)
+    setZoom(1)
+  }, [src])
+
+  const handleZoomIn = () => setZoom((z) => Math.min(5, +(z + 0.25).toFixed(2)))
+  const handleZoomOut = () => setZoom((z) => Math.max(0.25, +(z - 0.25).toFixed(2)))
+  const handleResetZoom = () => setZoom(1)
+
+  return (
+    <div className="relative flex size-full flex-col overflow-hidden bg-zinc-950/80 select-none">
+      {/* Floating Info Pill */}
+      <div className="absolute top-3 left-3 z-10 flex items-center gap-2 rounded-lg border border-border/40 bg-background/80 px-2.5 py-1 text-[11px] shadow-lg backdrop-blur-md dark:border-white/10 dark:bg-black/70">
+        <span className="font-bold uppercase text-primary tracking-wider">{ext}</span>
+        {naturalSize && (
+          <>
+            <span className="text-muted-foreground/40">•</span>
+            <span className="font-mono text-foreground/90">{naturalSize.width} × {naturalSize.height} px</span>
+          </>
+        )}
+        <span className="text-muted-foreground/40">•</span>
+        <span className="font-mono text-foreground/75">{Math.round(zoom * 100)}%</span>
+      </div>
+
+      {/* Floating Zoom Controls */}
+      <div className="absolute top-3 right-3 z-10 flex items-center gap-1 rounded-lg border border-border/40 bg-background/80 p-1 shadow-lg backdrop-blur-md dark:border-white/10 dark:bg-black/70">
+        <button
+          type="button"
+          onClick={handleZoomOut}
+          title="Zoom Out"
+          disabled={zoom <= 0.25}
+          className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition hover:bg-black/[0.06] hover:text-foreground disabled:cursor-default disabled:opacity-30 dark:hover:bg-white/10"
+        >
+          <VscZoomOut className="size-4" />
+        </button>
+        <button
+          type="button"
+          onClick={handleResetZoom}
+          title="Reset Zoom to 100%"
+          className="cursor-pointer px-2 text-[11px] font-medium text-muted-foreground transition hover:text-foreground"
+        >
+          100%
+        </button>
+        <button
+          type="button"
+          onClick={handleZoomIn}
+          title="Zoom In"
+          disabled={zoom >= 5}
+          className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition hover:bg-black/[0.06] hover:text-foreground disabled:cursor-default disabled:opacity-30 dark:hover:bg-white/10"
+        >
+          <VscZoomIn className="size-4" />
+        </button>
+        <div className="mx-1 h-3.5 w-px bg-border/40" />
+        <a
+          href={downloadUrl || src}
+          target="_blank"
+          rel="noreferrer"
+          title="Open in new window"
+          className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/10"
+        >
+          <VscLinkExternal className="size-3.5" />
+        </a>
+      </div>
+
+      {/* Canvas */}
+      <div
+        style={checkerboardStyle}
+        className="flex flex-1 items-center justify-center overflow-auto p-8"
+      >
+        {loadError ? (
+          <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
+            <VscFileMedia className="size-10 opacity-40 text-red-400" />
+            <p className="text-xs">Failed to load image preview.</p>
+          </div>
+        ) : (
+          <div
+            className="flex items-center justify-center transition-transform duration-100 ease-out"
+            style={{ transform: `scale(${zoom})`, transformOrigin: "center center" }}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={src}
+              alt={fileName}
+              onLoad={(e) => {
+                const imgEl = e.currentTarget
+                if (imgEl.naturalWidth && imgEl.naturalHeight) {
+                  setNaturalSize({ width: imgEl.naturalWidth, height: imgEl.naturalHeight })
+                }
+              }}
+              onError={() => setLoadError(true)}
+              className="max-h-[75vh] max-w-[85vw] rounded-md object-contain shadow-2xl ring-1 ring-white/10"
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function VideoViewer({
+  src,
+  fileName,
+  ext,
+}: {
+  src: string
+  downloadUrl?: string
+  fileName: string
+  ext: string
+}) {
+  return (
+    <div className="flex size-full flex-col items-center justify-center overflow-auto bg-zinc-950/80 p-6">
+      <div className="flex w-full max-w-4xl flex-col items-center gap-3">
+        <div className="flex w-full items-center justify-between px-1 text-[11px] text-muted-foreground">
+          <span className="max-w-md truncate font-medium text-foreground">{fileName}</span>
+          <span className="rounded bg-white/10 px-2 py-0.5 font-semibold uppercase tracking-wider text-foreground/80">
+            {ext} Video
+          </span>
+        </div>
+        <div className="w-full overflow-hidden rounded-xl bg-black shadow-2xl ring-1 ring-white/10">
+          <video
+            controls
+            playsInline
+            preload="metadata"
+            src={src}
+            className="max-h-[70vh] w-full object-contain"
+          >
+            Your browser does not support playing this video format.
+          </video>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function AudioViewer({
+  src,
+  fileName,
+  ext,
+}: {
+  src: string
+  downloadUrl?: string
+  fileName: string
+  ext: string
+}) {
+  return (
+    <div className="flex size-full flex-col items-center justify-center bg-zinc-950/60 p-6">
+      <div className="flex w-full max-w-md flex-col items-center gap-6 rounded-2xl border border-border/40 bg-background/90 p-8 shadow-2xl backdrop-blur-xl dark:border-white/10 dark:bg-black/70">
+        <div className="flex size-20 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-400 shadow-inner">
+          <VscFileMedia className="size-10" />
+        </div>
+        <div className="flex flex-col items-center gap-1.5 text-center">
+          <span className="max-w-xs truncate text-sm font-semibold text-foreground">{fileName}</span>
+          <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+            {ext} Audio
+          </span>
+        </div>
+        <audio controls preload="metadata" src={src} className="w-full">
+          Your browser does not support audio playback.
+        </audio>
+      </div>
+    </div>
+  )
+}
+
+function PdfViewer({
+  src,
+  fileName,
+}: {
+  src: string
+  downloadUrl?: string
+  fileName: string
+}) {
+  return (
+    <div className="size-full overflow-hidden bg-background dark:bg-[#121212]">
+      <iframe
+        src={src}
+        title={fileName}
+        className="size-full border-none"
+      />
+    </div>
+  )
+}
+
+function BinaryViewer({
+  fileName,
+  ext,
+  kind,
+  onDownload,
+}: {
+  fileName: string
+  ext: string
+  kind: string
+  onDownload: () => void
+}) {
+  return (
+    <div className="flex size-full flex-col items-center justify-center bg-zinc-950/40 p-6 text-center">
+      <div className="flex max-w-sm flex-col items-center gap-4 rounded-2xl border border-border/40 bg-background/80 p-8 shadow-xl backdrop-blur-md dark:border-white/10 dark:bg-black/60">
+        <div className="flex size-16 items-center justify-center rounded-2xl bg-secondary text-muted-foreground">
+          {kind === "archive" ? (
+            <VscFileZip className="size-8 text-pink-400" />
+          ) : (
+            <VscFileBinary className="size-8 text-purple-400" />
+          )}
+        </div>
+        <div className="flex flex-col gap-1">
+          <span className="max-w-[240px] truncate text-sm font-medium text-foreground">{fileName}</span>
+          <span className="text-[11px] text-muted-foreground">
+            {kind === "archive" ? "Compressed Archive" : "Binary File"} (.{ext})
+          </span>
+          <p className="mt-2 text-[11px] text-muted-foreground/70">
+            This file type cannot be previewed directly in the text editor.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onDownload}
+          className="mt-2 flex cursor-pointer items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-medium text-primary-foreground shadow transition hover:opacity-90"
+        >
+          <HugeiconsIcon icon={Download02Icon} size={14} />
+          Download File
+        </button>
+      </div>
     </div>
   )
 }
@@ -535,15 +839,31 @@ function FilePreviewPane({
   onPathChange?: (nextPath: string) => void
 }) {
   const ext = getExt(fileName)
+  const kind = getWorkspaceFileIconKind(fileName)
+  const isImage = kind === "image"
+  const isVideo = kind === "video"
+  const isAudio = kind === "audio"
+  const isPdf = kind === "pdf"
+  const isBinary = kind === "binary" || kind === "archive"
+  const isMedia = isImage || isVideo || isAudio || isPdf
   const isMd = ext === "md"
   const readOnlyPath = isReadOnlyWorkspacePath(filePath)
-  const canWrite = Boolean(capabilities?.canWrite) && !readOnlyPath
+  const canWrite = Boolean(capabilities?.canWrite) && !readOnlyPath && !isMedia && !isBinary
   const canDownload = Boolean(capabilities?.canDownloadFile)
   const canMove = Boolean(capabilities?.canMoveEntry) && !readOnlyPath
   const canDelete = Boolean(capabilities?.canDeleteEntry) && !readOnlyPath
 
+  const downloadUrl = useMemo(() => {
+    try {
+      return remoteWorkspaceDownloadUrl(sessionKey, filePath, projectId)
+    } catch {
+      return ""
+    }
+  }, [sessionKey, filePath, projectId])
+
   const [content, setContent] = useState("")
   const [originalContent, setOriginalContent] = useState("")
+  const [mediaBlobUrl, setMediaBlobUrl] = useState<string>("")
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [isRenaming, setIsRenaming] = useState(false)
@@ -557,12 +877,47 @@ function FilePreviewPane({
 
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
-    setError(null)
+    let cleanupFn: (() => void) | null = null
+
     setIsRenaming(false)
     setRenameValue(fileName)
     setSaved(false)
     setMode(getExt(fileName) === "md" ? "preview" : "edit")
+    setLoading(true)
+    setError(null)
+    setMediaBlobUrl("")
+
+    if (isBinary) {
+      setLoading(false)
+      return
+    }
+
+    if (isMedia) {
+      fetchRemoteWorkspaceBlob({
+        sessionKey,
+        projectId,
+        path: filePath,
+        mimeType: getWorkspaceFileMimeType(fileName),
+      })
+        .then((res) => {
+          if (cancelled) {
+            res.cleanup()
+            return
+          }
+          cleanupFn = res.cleanup
+          setMediaBlobUrl(res.url)
+          setLoading(false)
+        })
+        .catch((err) => {
+          if (cancelled) return
+          setError(err instanceof Error ? err.message : "Failed to load media preview")
+          setLoading(false)
+        })
+      return () => {
+        cancelled = true
+        cleanupFn?.()
+      }
+    }
 
     const loadContent = fetchRemoteWorkspaceFile({
       sessionKey: sessionKey ?? "",
@@ -583,8 +938,10 @@ function FilePreviewPane({
         setError(err instanceof Error ? err.message : "Failed to load file")
         setLoading(false)
       })
-    return () => { cancelled = true }
-  }, [filePath, fileName, sessionKey, projectId])
+    return () => {
+      cancelled = true
+    }
+  }, [filePath, fileName, sessionKey, projectId, isMedia, isBinary])
 
   const handleSave = useCallback(async () => {
     if (!canWrite) return
@@ -907,7 +1264,17 @@ function FilePreviewPane({
 
       {/* Content */}
       <div className="flex-1 overflow-hidden">
-        {isMd && mode === "preview" ? (
+        {isImage ? (
+          <ImageViewer src={mediaBlobUrl} downloadUrl={downloadUrl} fileName={fileName} ext={ext} />
+        ) : isVideo ? (
+          <VideoViewer src={mediaBlobUrl} downloadUrl={downloadUrl} fileName={fileName} ext={ext} />
+        ) : isAudio ? (
+          <AudioViewer src={mediaBlobUrl} downloadUrl={downloadUrl} fileName={fileName} ext={ext} />
+        ) : isPdf ? (
+          <PdfViewer src={mediaBlobUrl} downloadUrl={downloadUrl} fileName={fileName} />
+        ) : isBinary ? (
+          <BinaryViewer fileName={fileName} ext={ext} kind={kind} onDownload={handleDownload} />
+        ) : isMd && mode === "preview" ? (
           <div className={cn(
             "prose prose-neutral dark:prose-invert h-full max-w-none overflow-auto bg-background p-4 dark:bg-[#121212] text-[13px] leading-7 text-foreground/90",
             "[&>*+*]:mt-3",

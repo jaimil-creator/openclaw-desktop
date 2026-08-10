@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import type { AppContext } from "../../app.js";
 import { createLogger } from "../../lib/logger.js";
 import { ensureGatewayHistoryProjected, prewarmArchivedHistory } from "../chat/routes.js";
@@ -4009,6 +4009,65 @@ function gitCommitDetails(repo: string, hash: string) {
   return { diff };
 }
 
+const COMPAT_MEDIA_MIME_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".bmp": "image/bmp",
+  ".avif": "image/avif",
+  ".heic": "image/heic",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".flac": "audio/flac",
+  ".pdf": "application/pdf",
+  ".json": "application/json",
+  ".jsonc": "application/json",
+  ".html": "text/html",
+  ".css": "text/css",
+  ".js": "text/javascript",
+  ".ts": "text/plain",
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+};
+
+function getWorkspaceMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  return COMPAT_MEDIA_MIME_TYPES[ext] ?? "application/octet-stream";
+}
+
+function sendWorkspaceFileResponse(root: string, rel: string, reply: FastifyReply, isDownload = false) {
+  try {
+    const file = safeJoin(root, rel);
+    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      return reply.code(404).send({ ok: false, error: { message: "File not found" } });
+    }
+    const stat = fs.statSync(file);
+    const mimeType = getWorkspaceMimeType(file);
+    const disposition = isDownload ? "attachment" : "inline";
+    const filename = path.basename(file).replace(/"/g, "");
+    const stream = fs.createReadStream(file);
+    return reply
+      .type(mimeType)
+      .header("Content-Length", String(stat.size))
+      .header("Content-Disposition", `${disposition}; filename="${filename}"`)
+      .send(stream);
+  } catch {
+    return reply.code(404).send({ ok: false, error: { message: "File not found" } });
+  }
+}
+
 function workspaceEntry(root: string, full: string, stat = fs.statSync(full)) {
   return { name: path.basename(full), path: path.relative(root, full).replace(/\\/g, "/"), type: stat.isDirectory() ? "directory" : "file", size: stat.size, modifiedAt: stat.mtime.toISOString() };
 }
@@ -5999,16 +6058,18 @@ export async function registerCompatRoutes(app: FastifyInstance, context: AppCon
     catch { return reply.code(500).send({ ok: false, error: { message: "Move failed" } }); }
   });
 
+  app.get<{ Params: { projectId: string } }>("/api/projects/:projectId/workspace/raw", async (request, reply) => {
+    const root = projectRoot(request.params.projectId);
+    if (!root) return reply.code(404).send({ ok: false, error: { message: "Project not found" } });
+    const rel = String((request.query as CompatRecord).path ?? "");
+    return sendWorkspaceFileResponse(root, rel, reply, false);
+  });
+
   app.get<{ Params: { projectId: string } }>("/api/projects/:projectId/workspace/download", async (request, reply) => {
     const root = projectRoot(request.params.projectId);
     if (!root) return reply.code(404).send({ ok: false, error: { message: "Project not found" } });
     const rel = String((request.query as CompatRecord).path ?? "");
-    try {
-      const file = safeJoin(root, rel);
-      const content = fs.readFileSync(file);
-      const mimeType = rel.endsWith(".json") ? "application/json" : rel.endsWith(".html") ? "text/html" : "application/octet-stream";
-      return reply.type(mimeType).header("Content-Disposition", `attachment; filename="${path.basename(file)}"`).send(content);
-    } catch { return reply.code(404).send({ ok: false, error: { message: "File not found" } }); }
+    return sendWorkspaceFileResponse(root, rel, reply, true);
   });
 
     // --- folder browser for inspector scope picker ---
@@ -6135,15 +6196,16 @@ export async function registerCompatRoutes(app: FastifyInstance, context: AppCon
     catch { return reply.code(500).send({ ok: false, error: { message: "Move failed" } }); }
   });
 
+  app.get("/api/workspace/raw", async (request, reply) => {
+    const root = globalWorkspaceRoot();
+    const rel = String((request.query as CompatRecord).path ?? "");
+    return sendWorkspaceFileResponse(root, rel, reply, false);
+  });
+
   app.get("/api/workspace/download", async (request, reply) => {
     const root = globalWorkspaceRoot();
     const rel = String((request.query as CompatRecord).path ?? "");
-    try {
-      const file = safeJoin(root, rel);
-      const content = fs.readFileSync(file);
-      const mimeType = rel.endsWith(".json") ? "application/json" : rel.endsWith(".html") ? "text/html" : "application/octet-stream";
-      return reply.type(mimeType).header("Content-Disposition", `attachment; filename="${path.basename(file)}"`).send(content);
-    } catch { return reply.code(404).send({ ok: false, error: { message: "File not found" } }); }
+    return sendWorkspaceFileResponse(root, rel, reply, true);
   });
 
   // --- legacy SSE streams ---
